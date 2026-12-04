@@ -50,11 +50,13 @@ class App(tk.Tk):
         self.subs = tk.BooleanVar()
         self.subs_scan = tk.BooleanVar()
         self.render = tk.BooleanVar()
+        self.browser = tk.StringVar(value="auto")
         ttk.Checkbutton(opts, text="Subdomain pasif", variable=self.subs).grid(
             row=0, column=0, sticky="w", padx=6, pady=4)
         ttk.Checkbutton(opts, text="Scan subdomain", variable=self.subs_scan).grid(
             row=0, column=1, sticky="w", padx=6)
-        ttk.Checkbutton(opts, text="Render JS (Chrome)", variable=self.render).grid(
+        ttk.Checkbutton(opts, text="Render JS", variable=self.render,
+                        command=self._toggle_browser).grid(
             row=0, column=2, sticky="w", padx=6)
 
         tk.Label(opts, text="Workers").grid(row=0, column=3, sticky="e", padx=(12, 4))
@@ -63,8 +65,16 @@ class App(tk.Tk):
         self.workers.insert(0, "4")
         self.workers.grid(row=0, column=4, sticky="w")
 
-        self.blocklist = self._file_row(opts, 1, "Blocklist (opsional)")
-        self.csv = self._file_row(opts, 2, "Simpan CSV (opsional)", save=True)
+        tk.Label(opts, text="Browser render").grid(
+            row=1, column=0, columnspan=3, sticky="w", padx=6, pady=2)
+        self.browser_box = ttk.Combobox(
+            opts, textvariable=self.browser,
+            values=("auto", "firefox", "chrome", "edge"),
+            state="disabled", width=12)
+        self.browser_box.grid(row=1, column=3, columnspan=2, sticky="w", padx=6)
+
+        self.blocklist = self._file_row(opts, 2, "Blocklist (opsional)")
+        self.csv = self._file_row(opts, 3, "Simpan CSV (opsional)", save=True)
 
         run = tk.Frame(self)
         run.grid(row=3, column=0, sticky="ew", padx=10)
@@ -84,6 +94,11 @@ class App(tk.Tk):
         self.out.configure(yscrollcommand=sb.set)
 
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self._toggle_browser()
+
+    def _toggle_browser(self):
+        self.browser_box.configure(
+            state="readonly" if self.render.get() else "disabled")
 
     def _file_row(self, parent, row, label, save=False):
         tk.Label(parent, text=label).grid(row=row, column=0, columnspan=3,
@@ -137,7 +152,7 @@ class App(tk.Tk):
         if self.subs_scan.get():
             args.append("--subs-scan")
         if self.render.get():
-            args.append("--render")
+            args += ["--render", "--browser", self.browser.get() or "auto"]
         if self.blocklist.get().strip():
             args += ["--blocklist", self.blocklist.get().strip()]
         if self.csv.get().strip():

@@ -5,9 +5,11 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, urlparse
@@ -53,11 +55,36 @@ LINK_TABLE = {**{w: 2 for w in STRONG}, **{w: 1 for w in MEDIUM}}
 RISK_TLDS = {".xyz", ".top", ".cc", ".vip", ".bet", ".casino", ".win",
              ".club", ".site", ".online", ".fun", ".icu", ".buzz"}
 
+BROWSER_CHOICES = ("auto", "firefox", "chrome", "edge")
+
 CHROME = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
     "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ]
+EDGE = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+]
+FIREFOX = [
+    r"C:\Program Files\Mozilla Firefox\firefox.exe",
+    r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Mozilla Firefox\firefox.exe"),
+    "/usr/bin/firefox", "/snap/bin/firefox",
+    "/Applications/Firefox.app/Contents/MacOS/firefox",
+]
+BROWSER_PATHS = {"chrome": CHROME, "edge": EDGE, "firefox": FIREFOX}
+BROWSER_CMDS = {
+    "chrome": ("google-chrome", "chromium", "chromium-browser", "chrome"),
+    "edge": ("msedge", "microsoft-edge", "microsoft-edge-stable"),
+    "firefox": ("firefox",),
+}
+_WARNED = set()
+_WARN_LOCK = threading.Lock()
 
 
 def norm_domain(raw):
@@ -96,21 +123,46 @@ def blocked_match(domain, blocklist):
     return None
 
 
-def find_chrome():
-    for p in CHROME:
-        if os.path.exists(p):
+def _warn_once(key, msg):
+    with _WARN_LOCK:
+        if key in _WARNED:
+            return
+        _WARNED.add(key)
+    print(msg, file=sys.stderr)
+
+
+def find_browser_binary(name):
+    for p in BROWSER_PATHS.get(name, ()):
+        if p and os.path.exists(p):
             return p
+    for cmd in BROWSER_CMDS.get(name, ()):
+        found = shutil.which(cmd)
+        if found:
+            return found
     return None
 
 
-def render_dom(url):
-    chrome = find_chrome()
-    if not chrome:
-        return None
+def find_chrome():
+    return find_browser_binary("chrome")
+
+
+def find_browser(browser="auto"):
+    browser = (browser or "auto").lower()
+    if browser == "auto":
+        for name in ("chrome", "edge", "firefox"):
+            binary = find_browser_binary(name)
+            if binary:
+                return name, binary
+        return None, None
+    binary = find_browser_binary(browser)
+    return (browser, binary) if binary else (None, None)
+
+
+def render_dom_chromium(binary, url):
     with tempfile.TemporaryDirectory() as td:
         try:
             r = subprocess.run(
-                [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+                [binary, "--headless=new", "--disable-gpu", "--no-sandbox",
                  "--disable-dev-shm-usage", f"--user-data-dir={td}",
                  "--virtual-time-budget=6000", "--dump-dom", url],
                 capture_output=True, text=True, encoding="utf-8",
@@ -120,7 +172,56 @@ def render_dom(url):
             return None
 
 
-def fetch(url, use_render=False):
+def render_dom_firefox(binary, url):
+    try:
+        from selenium import webdriver
+        from selenium.webdriver.firefox.options import Options
+    except ImportError:
+        _warn_once(
+            "no_selenium",
+            "[render] Firefox memerlukan library 'selenium'. "
+            "Pasang dengan: pip install selenium")
+        return None
+
+    opts = Options()
+    opts.add_argument("-headless")
+    opts.binary_location = binary
+    opts.accept_insecure_certs = True
+    opts.set_preference("general.useragent.override", UA)
+
+    driver = None
+    try:
+        driver = webdriver.Firefox(options=opts)
+        driver.set_page_load_timeout(30)
+        driver.get(url)
+        time.sleep(2)
+        return driver.page_source or None
+    except Exception as e:
+        _warn_once(
+            "firefox_err",
+            f"[render] Gagal menjalankan Firefox headless: {type(e).__name__}: {e}")
+        return None
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+
+
+def render_dom(url, browser="auto"):
+    name, binary = find_browser(browser)
+    if not binary:
+        _warn_once(
+            f"no_browser_{browser}",
+            f"[render] Browser '{browser}' tidak ditemukan. Render JS dilewati.")
+        return None
+    if name == "firefox":
+        return render_dom_firefox(binary, url)
+    return render_dom_chromium(binary, url)
+
+
+def fetch(url, use_render=False, browser="auto"):
     headers = {
         "User-Agent": UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -135,7 +236,7 @@ def fetch(url, use_render=False):
                 r = client.get(url)
             html = r.text
             if use_render and len(html) < 400_000:
-                dom = render_dom(str(r.url))
+                dom = render_dom(str(r.url), browser=browser)
                 if dom:
                     html = dom
             return {"html": html, "url": str(r.url), "status": r.status_code,
@@ -324,9 +425,9 @@ def wayback_fetch(domain):
 
 
 def scan_one(domain, args, blocklist):
-    page = fetch(f"https://{domain}", use_render=args.render)
+    page = fetch(f"https://{domain}", use_render=args.render, browser=args.browser)
     if page["error"] and not page["html"]:
-        page = fetch(f"http://{domain}", use_render=args.render)
+        page = fetch(f"http://{domain}", use_render=args.render, browser=args.browser)
     if page["error"] and not page["html"]:
         wb = wayback_fetch(domain)
         if wb and wb["html"]:
@@ -386,7 +487,9 @@ def main():
                     help="scan tiap subdomain (1 GET per host)")
     ap.add_argument("--max-subs", type=int, default=30)
     ap.add_argument("--render", action="store_true",
-                    help="render JS via Chrome headless")
+                    help="render JS via headless browser")
+    ap.add_argument("--browser", choices=BROWSER_CHOICES, default="auto",
+                    help="browser untuk --render: auto, firefox, chrome, edge")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--delay", type=float, default=0.4)
     ap.add_argument("--blocklist", help="file daftar domain rujukan")

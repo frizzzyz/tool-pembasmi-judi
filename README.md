@@ -14,7 +14,10 @@ python menu.py
 ```
 
 Kebutuhan: Python 3.10+. Untuk pemeriksaan, `httpx` dan `beautifulsoup4` (menu
-menawarkan pemasangan otomatis). Render JavaScript memerlukan Chrome.
+menawarkan pemasangan otomatis). Render JavaScript mendukung pilihan browser
+`auto`, `firefox`, `chrome`, dan `edge` (opsi `--browser` pada `cek_judi.py` atau
+lewat menu/GUI). Khusus **Firefox**, diperlukan library `selenium` (menu juga
+menawarkan pemasangan otomatis).
 
 ## Alur
 

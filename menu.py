@@ -122,9 +122,9 @@ def tanya_domain():
     return hasil
 
 
-def cek_dependency():
+def cek_dependency(target=(("httpx", "httpx"), ("bs4", "beautifulsoup4"))):
     hilang = []
-    for mod, paket in (("httpx", "httpx"), ("bs4", "beautifulsoup4")):
+    for mod, paket in target:
         try:
             __import__(mod)
         except ImportError:
@@ -199,13 +199,22 @@ def opsi_cek():
     delay = tanya_angka("  Jeda antar host (detik)", 0.4, 0, 10, float)
     subs = tanya_ya("  Tampilkan subdomain pasif", False)
     subs_scan = tanya_ya("  Scan subdomain juga", False) if subs else False
-    render = tanya_ya("  Render JavaScript (butuh Chrome)", False)
+    render = tanya_ya("  Render JavaScript (headless browser)", False)
+    browser = "auto"
+    if render:
+        browser = tanya_pilihan(
+            "  Browser render (auto/firefox/chrome/edge)",
+            ("auto", "firefox", "chrome", "edge"),
+            "auto",
+        )
+        if browser == "firefox":
+            cek_dependency((("selenium", "selenium"),))
     use_block = DAFTAR.exists()
     if use_block:
         use_block = tanya_ya(f"  Bandingkan dengan blocklist ({DAFTAR.name})", True)
     return {
         "workers": workers, "delay": delay, "subs": subs,
-        "subs_scan": subs_scan, "render": render,
+        "subs_scan": subs_scan, "render": render, "browser": browser,
         "blocklist": str(DAFTAR) if use_block else "",
     }
 
@@ -224,7 +233,7 @@ def bangun_args_cek(domains_file, domains, opsi, csv_out, limit=""):
     if opsi["subs_scan"]:
         args.append("--subs-scan")
     if opsi["render"]:
-        args.append("--render")
+        args += ["--render", "--browser", opsi.get("browser", "auto")]
     if opsi["blocklist"]:
         args += ["--blocklist", opsi["blocklist"]]
     if csv_out:
